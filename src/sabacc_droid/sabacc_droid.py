@@ -27,7 +27,7 @@ import kessel  # noqa: F401
 import traditional  # noqa: F401
 from game import Game, Settings, games, goodbye_all, notice, variants, warning_time
 from help import chooser_message, comparison_embed, help_message
-from theme import icon
+from theme import add_bot_link, icon
 
 log = logging.getLogger('sabacc')
 
@@ -90,7 +90,15 @@ client = SabaccDroid(
     chunk_guilds_at_startup=False,
     activity=discord.Game(f'{icon.sabacc} Sabacc'),  # "Playing 🃏 Sabacc", like Aurebesh Droid's "Playing 🔤 Aurebesh"
 )
-tree = app_commands.CommandTree(client)
+# The commands show up wherever the app is installed, including for people who
+# added it to their own account, so they can find it in servers without the
+# bot and in group chats. Games only run where the bot can post them, and
+# why_no_game_here() tells everyone else how to play instead of opening a lobby.
+tree = app_commands.CommandTree(
+    client,
+    allowed_installs=app_commands.AppInstallationType(guild=True, user=True),
+    allowed_contexts=app_commands.AppCommandContext(guild=True, dm_channel=True, private_channel=True),
+)
 
 
 async def sweep() -> None:
@@ -122,13 +130,43 @@ async def sweep_once() -> None:
             log.exception('Timing out game %s failed', current.id)
 
 
+threads = (discord.ChannelType.public_thread, discord.ChannelType.private_thread, discord.ChannelType.news_thread)
+
+
+def why_no_game_here(it: Interaction) -> str | None:
+    '''
+    Why the bot can't run a game where it was used, or None if it can. Every
+    game posts its turns and results as the bot, so the bot has to be in the
+    server and allowed to post in the channel, or be in its own DM. A group
+    chat or a server without the bot only gets replies to clicks.
+    '''
+
+    if it.context.private_channel:
+        return f"Sabacc Droid can't run games in this chat. [Add Sabacc Droid]({add_bot_link}) to a server to play there."
+    if it.guild_id is None:
+        return None  # the bot's own DM
+    if not it.is_guild_integration():
+        return f"Sabacc Droid isn't in this server, so it can't run games here. [Add Sabacc Droid]({add_bot_link}) to this server to play."
+    can = it.app_permissions
+    in_thread = getattr(it.channel, 'type', None) in threads
+    if not (can.administrator or (can.view_channel and (can.send_messages_in_threads if in_thread else can.send_messages)
+                                  and can.embed_links and can.attach_files)):
+        return game.cant_post
+    return None
+
+
 async def open_lobby(it: Interaction, variant: type[Game], settings: Settings, first: object = None, content: str | None = None) -> bool:
     '''
-    Opens a lobby as the reply to it. False if the bot is shutting down.
+    Opens a lobby as the reply to it. False if the bot is shutting down or
+    can't run a game there.
     '''
 
     if game.restarting:
         await notice(it, game.restarting_notice)
+        return False
+    reason = why_no_game_here(it)
+    if reason:
+        await notice(it, reason)
         return False
     await variant(variant.clamp(settings), it.channel).open_lobby(it, first, content)
     return True
@@ -138,6 +176,9 @@ async def open_lobby(it: Interaction, variant: type[Game], settings: Settings, f
 
 @tree.command(name='sabacc', description='Choose a Sabacc variant to play')
 async def sabacc_command(it: Interaction) -> None:
+    reason = why_no_game_here(it)
+    if reason:
+        return await notice(it, reason)  # rather than a menu whose every button says the same
     embed, view = chooser_message()
     await it.response.send_message(embed=embed, view=view)
 
@@ -207,6 +248,11 @@ async def route(it: Interaction, custom_id: str) -> None:
         current = games.get(parts[0])
         if current is None or len(parts) < 3:
             return await notice(it, game_gone)
+        if current.lock.locked():
+            # Another click, or the turn timer, is busy with this game, and
+            # Discord drops a click that isn't answered within 3 seconds.
+            # Deferring buys 15 minutes, so waiting in line can't make it late.
+            await it.response.defer()
         async with current.lock:
             if games.get(current.id) is not current:
                 return await notice(it, game_gone)

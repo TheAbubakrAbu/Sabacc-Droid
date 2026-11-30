@@ -73,16 +73,41 @@ async def delete_quietly(message: Any) -> None:
         pass
 
 
+# A click that had to wait for a busy game was deferred (see route() in
+# sabacc_droid.py), so its answer goes through the follow-up webhook instead.
+
+async def send_reply(it: Interaction, **message: Any) -> None:
+    '''
+    Answers it with a new message.
+    '''
+
+    if it.response.is_done():
+        await it.followup.send(**message)
+    else:
+        await it.response.send_message(**message)
+
+
+async def edit_reply(it: Interaction, **message: Any) -> None:
+    '''
+    Answers it by editing the message whose button was clicked.
+    '''
+
+    if it.response.is_done():
+        await it.edit_original_response(**message)
+    else:
+        await it.response.edit_message(**message)
+
+
 async def notice(it: Interaction, sentence: str) -> None:
     '''
     A private "❌ <sentence>" reply.
     '''
 
-    text = f'{icon.error} {sentence}'
-    if it.response.is_done():
-        await it.followup.send(text, ephemeral=True)
-    else:
-        await it.response.send_message(text, ephemeral=True)
+    await send_reply(it, content=f'{icon.error} {sentence}', ephemeral=True)
+
+
+cant_post = ("I can't post in this channel. Ask a server admin to give me the View Channel, "
+             'Send Messages, Embed Links, and Attach Files permissions here.')
 
 
 @dataclass
@@ -335,7 +360,7 @@ class Game:
         try:
             return await self.channel.send(**message)
         except (discord.Forbidden, discord.NotFound):
-            await self.close("I can't post in this channel. Ask a server admin to let me send messages and attach files here.")
+            await self.close(cant_post)
             return None
 
     async def close(self, reason: str) -> None:
@@ -370,9 +395,9 @@ class Game:
         embed, file = await self.hand_reply(player, title, note, faces)
         view = Components(*buttons) if buttons else None
         if new:
-            await reply_safely(it.response.send_message(embed=embed, file=file, view=view or discord.utils.MISSING, ephemeral=True))
+            await reply_safely(send_reply(it, embed=embed, file=file, view=view or discord.utils.MISSING, ephemeral=True))
         else:
-            await reply_safely(it.response.edit_message(embed=embed, attachments=[file], view=view))
+            await reply_safely(edit_reply(it, embed=embed, attachments=[file], view=view))
 
     async def show_turn(self, it: Interaction, player: Player, note: str = '', new: bool = False) -> None:
         await self.show_hand(it, player, 'Your Turn', note, self.turn_buttons(player), new=new)
@@ -428,18 +453,18 @@ class Game:
             return await notice(it, 'This game is full.')
         self.players.append(Player(it.user))
         self.start_timer(lobby_time)
-        await it.response.edit_message(embed=self.lobby_embed(), view=self.lobby_view())
+        await edit_reply(it, embed=self.lobby_embed(), view=self.lobby_view())
 
     async def lobby_leave(self, it: Interaction) -> None:
         player = next((player for player in self.players if player.user.id == it.user.id), None)
         if player is None:
             return await notice(it, "You're not in this game.")
         self.players.remove(player)
-        await it.response.edit_message(embed=self.lobby_embed(), view=self.lobby_view())
+        await edit_reply(it, embed=self.lobby_embed(), view=self.lobby_view())
 
     async def lobby_discarding(self, it: Interaction) -> None:
         self.settings.discard = not self.settings.discard
-        await it.response.edit_message(embed=self.lobby_embed(), view=self.lobby_view())
+        await edit_reply(it, embed=self.lobby_embed(), view=self.lobby_view())
 
     async def lobby_start(self, it: Interaction) -> None:
         if not any(player.user.id == it.user.id for player in self.players):
@@ -452,7 +477,7 @@ class Game:
         self.deal()
         self.turn = 1
         embed, files = await self.start_message()
-        await it.response.edit_message(embed=embed, attachments=files, view=self.lobby_view())
+        await edit_reply(it, embed=embed, attachments=files, view=self.lobby_view())
         await self.announce()
 
     # Turns ------------------------------------------------------------------

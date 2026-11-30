@@ -3,9 +3,11 @@
 # `python sabacc_droid.py --self-test` checks everything that can be checked
 # without Discord: every reply fits Discord's limits and follows the reply
 # conventions in theme.py, every card image exists, every hand ranks the way
-# the rules say, and hundreds of simulated games (with double clicks, old
-# buttons, the wrong player clicking, junks, and timeouts) all finish and are
-# forgotten. It prints one line per check and returns 0 if they all pass.
+# the rules say, lobbies only open where the bot can post, a click that waits
+# on a busy game is still answered, and hundreds of simulated games (with
+# double clicks, old buttons, the wrong player clicking, junks, and timeouts)
+# all finish and are forgotten. It prints one line per check and returns 0 if
+# they all pass.
 
 from __future__ import annotations
 
@@ -158,11 +160,15 @@ class FakeMessage:
 
 
 class FakeChannel:
-    def __init__(self, refuse: bool = False) -> None:
+    def __init__(self, refuse: bool = False, thread: bool = False) -> None:
         self.messages: list[FakeMessage] = []
         self.refuse = refuse
+        self.type = discord.ChannelType.public_thread if thread else discord.ChannelType.text
+        self.delay = 0.0  # seconds each message takes to reach Discord
 
     async def send(self, content=None, **payload) -> FakeMessage:
+        if self.delay:
+            await asyncio.sleep(self.delay)
         if self.refuse:
             raise discord.Forbidden(type('Response', (), {'status': 403, 'reason': 'Forbidden'})(), 'Missing Access')
         payload['content'] = content
@@ -179,6 +185,7 @@ class FakeResponse:
     def __init__(self, it: FakeInteraction) -> None:
         self.it = it
         self.done = False
+        self.deferred = False
 
     def is_done(self) -> bool:
         return self.done
@@ -186,8 +193,14 @@ class FakeResponse:
     def respond(self) -> None:
         check(not self.done, f'{self.it.custom_id}: answered twice')
         self.done = True
-        if self.it.lost:  # Discord dropped the reply (a network blip, or the 3 second window passed)
+        # Discord dropped the reply (a network blip), or the first reply came
+        # after the click's window (3 seconds on Discord) had passed.
+        if self.it.lost or time.monotonic() > self.it.deadline:
             raise discord.NotFound(type('Response', (), {'status': 404, 'reason': 'Not Found'})(), 'Unknown interaction')
+
+    async def defer(self) -> None:
+        self.respond()
+        self.deferred = True
 
     async def send_message(self, content=None, *, ephemeral=False, **payload) -> None:
         self.respond()
@@ -211,29 +224,62 @@ class FakeFollowup:
         self.it = it
 
     async def send(self, content=None, *, ephemeral=False, **payload) -> None:
+        check(self.it.response.done, f'{self.it.custom_id}: a follow-up before the first reply')
         payload.update(content=content, ephemeral=ephemeral)
         check_message(payload, f'follow-up to {self.it.custom_id}')
+        message = FakeMessage(self.it.channel, payload)
+        if not ephemeral:
+            self.it.channel.messages.append(message)
+        self.it.followups.append(message)
         self.it.replies.append(payload)
+
+
+# The bot's permissions in a channel where it can run a game.
+can_post = discord.Permissions(view_channel=True, send_messages=True, send_messages_in_threads=True,
+                               embed_links=True, attach_files=True)
 
 
 class FakeInteraction:
     type = discord.InteractionType.component
 
     def __init__(self, user: FakeUser, channel: FakeChannel, custom_id: str = '', message: FakeMessage | None = None,
-                 lost: bool = False) -> None:
+                 lost: bool = False, *, window: float = 3, guild_id: int | None = 1, installed: bool = True,
+                 permissions: discord.Permissions = can_post, context: str = 'guild') -> None:
+        '''
+        By default, a click in a server the bot was added to, in a channel
+        it can post in. installed=False is a server where only the clicker
+        added the app (a user install), so the bot itself isn't there.
+        '''
+
         self.lost = lost
+        self.deadline = time.monotonic() + window
         self.user = user
         self.channel = channel
         self.custom_id = custom_id
         self.data = {'custom_id': custom_id}
         self.message = message
+        self.guild_id = guild_id
+        self.installed = installed
+        self.app_permissions = permissions
+        self.context = discord.app_commands.AppCommandContext(**{context: True})
         self.response = FakeResponse(self)
         self.followup = FakeFollowup(self)
         self.original: FakeMessage | None = None
+        self.followups: list[FakeMessage] = []
         self.replies: list[dict] = []
+
+    def is_guild_integration(self) -> bool:
+        return self.guild_id is not None and self.installed
 
     async def original_response(self) -> FakeMessage:
         return self.original
+
+    async def edit_original_response(self, **payload) -> None:
+        # After a deferred click, the original response is the message the button is on.
+        check(self.response.done, f'{self.custom_id}: edited a reply that was never started')
+        check_message(payload, f'late edit by {self.custom_id}')
+        (self.message if self.response.deferred else self.original).payload.update(payload)
+        self.replies.append(payload)
 
     def notices(self) -> list[str]:
         return [reply['content'] for reply in self.replies if reply.get('ephemeral') and reply.get('content')]
@@ -832,6 +878,128 @@ async def check_lobby_timeout() -> None:
     check(current.id not in games and theme.icon.timeout in it.original.payload['embed'].description, 'an old lobby should close')
 
 
+def check_command_installs() -> None:
+    '''
+    The commands show up wherever the app is installed, set on purpose
+    rather than left to Discord's defaults, so people can find Sabacc Droid
+    even where a game can't run (check_where_games_run covers what they hear).
+    '''
+
+    from sabacc_droid import tree
+
+    for command in tree.get_commands():
+        payload = command.to_dict(tree)
+        check(sorted(payload.get('integration_types') or []) == [0, 1],
+              f'/{command.name} is installable as {payload.get("integration_types")}, not [0, 1] (servers and accounts)')
+        check(sorted(payload.get('contexts') or []) == [0, 1, 2],
+              f'/{command.name} works in contexts {payload.get("contexts")}, not [0, 1, 2] (servers, its DM, and group chats)')
+
+
+async def check_where_games_run() -> None:
+    '''
+    A lobby opens only where the bot can post the game: a server it's in, in
+    a channel it may post in, or its own DM. Anywhere else the player hears
+    why, and nothing opens.
+    '''
+
+    from sabacc_droid import open_lobby, route, sabacc_command
+
+    user = FakeUser(1)
+    nowhere = {
+        'a server without the bot': dict(installed=False),
+        'a channel the bot cannot attach files in': dict(permissions=discord.Permissions(view_channel=True, send_messages=True, embed_links=True)),
+        'a group DM': dict(guild_id=None, context='private_channel'),
+    }
+    for where, setup in nowhere.items():
+        for custom_id in ('', 'start:kessel', 'again:kessel:3.2.0'):
+            channel = FakeChannel()
+            it = FakeInteraction(user, channel, custom_id, FakeMessage(channel, {}), **setup)
+            before = set(games)
+            if custom_id:
+                await route(it, custom_id)
+            else:
+                await open_lobby(it, variants['kessel'], Settings(3, 2))
+            check(set(games) == before and len(it.notices()) == 1, f'{custom_id or "/kessel"} in {where} opened a lobby')
+            if where != 'a channel the bot cannot attach files in':
+                check(any(theme.add_bot_link in text for text in it.notices()), f'{where} should get the link to add the bot')
+        # /sabacc says so at once, instead of a menu whose every button refuses.
+        it = FakeInteraction(user, FakeChannel(), **setup)
+        await sabacc_command.callback(it)
+        check(len(it.replies) == 1 and len(it.notices()) == 1, f'/sabacc in {where} showed the menu')
+
+    somewhere = {
+        'its own DM': (FakeChannel(), dict(guild_id=None, context='dm_channel')),
+        'a server where it is an admin': (FakeChannel(), dict(permissions=discord.Permissions(administrator=True))),
+        'a thread': (FakeChannel(thread=True), dict(permissions=discord.Permissions(view_channel=True, send_messages_in_threads=True,
+                                                                                    embed_links=True, attach_files=True))),
+    }
+    for where, (channel, setup) in somewhere.items():
+        it = FakeInteraction(user, channel, **setup)
+        await open_lobby(it, variants['kessel'], Settings(3, 2))
+        current = next((g for g in games.values() if g.lobby_message is it.original and it.original is not None), None)
+        check(current is not None and not it.notices(), f'a lobby in {where} did not open: {it.notices()}')
+        if current is not None:
+            await expire(current)
+
+
+async def check_busy_games() -> None:
+    '''
+    Discord gives a click 3 seconds for its first reply. A click that has
+    to wait while another click (or the turn timer) is busy with the same
+    game is deferred at once, so waiting can't make it late, and its answer
+    still arrives.
+    '''
+
+    from sabacc_droid import open_lobby, route
+
+    async def answer(it: FakeInteraction) -> FakeInteraction:
+        try:
+            await route(it, it.custom_id)
+        except discord.HTTPException as error:
+            check(False, f'{it.custom_id}: {error}')
+        return it
+
+    users = [FakeUser(1), FakeUser(2)]
+    channel = FakeChannel()
+    it = FakeInteraction(users[0], channel)
+    await open_lobby(it, variants['corellian_spike'], Settings(3, 2))
+    lobby = it.original
+    current = next(g for g in games.values() if g.lobby_message is lobby)
+    for user in users:
+        await click(lobby, button_id(lobby, 'join'), user)
+
+    # A double click on Start: the second waits while the first posts the first turn.
+    start = button_id(lobby, 'start')
+    channel.delay = 0.2
+    first, double = await asyncio.gather(answer(FakeInteraction(users[0], channel, start, lobby)),
+                                         answer(FakeInteraction(users[0], channel, start, lobby, window=0.1)))
+    channel.delay = 0
+    check(current.phase == 'playing' and not first.notices(), 'the first Start should start the game')
+    check(double.notices() == [f'{theme.icon.error} This game has already started.'],
+          f'a double click on Start should still hear the game started, not {double.notices()}')
+
+    # Play Turn while the timer is busy with the game: the hand arrives as a follow-up.
+    seat = current.players[current.current]
+    play = FakeInteraction(seat.user, channel, button_id(current.turn_message, 'play'), current.turn_message, window=0.1)
+    async with current.lock:
+        waiting = asyncio.ensure_future(answer(play))
+        await asyncio.sleep(0.2)
+    await waiting
+    hand = play.followups[-1] if play.followups else None
+    check(hand is not None and hand.payload.get('ephemeral') and bool(hand.buttons()), 'a deferred Play Turn should still show the hand')
+
+    # Draw Card while the game is busy: the hand updates in place.
+    if hand is not None:
+        draw = FakeInteraction(seat.user, channel, button_id(hand, 'draw'), hand, window=0.1)
+        async with current.lock:
+            waiting = asyncio.ensure_future(answer(draw))
+            await asyncio.sleep(0.2)
+        await waiting
+        check('You Drew a Card' in (hand.payload['embed'].title or ''), 'a deferred Draw Card should update the hand in place')
+    await expire(current)
+    await expire(current)
+
+
 async def run_games() -> int:
     rng = random.Random(23)
     played = 0
@@ -873,6 +1041,9 @@ async def self_test() -> int:
         ('Broken, old, and stateless buttons are all answered', check_router),
         ('A channel the bot cannot post in closes the game politely', check_refused_channel),
         ('A lobby nobody starts closes after an hour', check_lobby_timeout),
+        ('Commands show up wherever the app is installed', check_command_installs),
+        ('Lobbies open only where the bot can post the game', check_where_games_run),
+        ('A click on a busy game is deferred, so its answer is never too late', check_busy_games),
     ]
     for name, test in tests:
         before = len(failures)

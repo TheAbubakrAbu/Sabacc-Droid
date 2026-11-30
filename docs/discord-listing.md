@@ -29,7 +29,9 @@ Created by Abubakr Elmallah
 - **Guild Install scopes:** applications.commands, bot
 - **Guild Install permissions:** Attach Files, Embed Links, Send Messages, Send Messages in Threads, Use Slash Commands, View Channels. Every turn, log line and result is posted to the channel with an embed, and turns and results carry a picture, so a server that blocks embeds or files for everyone still lets the bot's own role post them.
 
-The slash commands are registered without `allowed_installs`, so Discord only offers them in servers with the bot and in the bot's own DM (they don't appear in group DMs), and games post to the channel as the bot. User Install therefore adds nothing a person can use outside those places.
+The slash commands are registered for both installs and every context (`allowed_installs` and `allowed_contexts` on the command tree in `sabacc_droid.py`), so people who added the app to their account can find it anywhere. Games only run where the bot can post them, though: servers with the bot, in channels where it has the permissions above, and the bot's own DM. Anywhere else (a server without the bot, a group chat), the game commands and buttons answer privately with why and the Add link, and never open a lobby. `/help` works everywhere.
+
+Leaving `allowed_installs` out does not keep the commands server-only: Discord copies this page's Installation Contexts. Before the check above existed, that let lobbies open in servers without the bot, and every click on them failed with "Missing Access".
 
 ## OAuth2
 

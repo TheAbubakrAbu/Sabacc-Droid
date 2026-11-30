@@ -17,7 +17,7 @@ from discord import ButtonStyle, Interaction
 
 import cards
 import game
-from game import Deck, Game, Player, Settings, notice, reply_safely
+from game import Deck, Game, Player, Settings, edit_reply, notice, reply_safely
 from theme import Components, button, icon, images, plural, signed
 
 decks = {1: 'Sand', -1: 'Blood'}
@@ -306,7 +306,7 @@ class Kessel(Game):
         player.chosen[sign] = sign * rolls.pop(sign)[int(choice[-1])]
         if not rolls:
             del self.rolls[it.user.id]
-        await reply_safely(it.response.edit_message(embed=self.dice_embed(player), view=self.dice_view(player)))
+        await reply_safely(edit_reply(it, embed=self.dice_embed(player), view=self.dice_view(player)))
         if not self.rolls:
             await self.reveal(self.note)
 
