@@ -9,6 +9,8 @@ Welcome to **Sabacc Droid**! This project brings Sabacc, the classic Star Wars c
 
 Experience Sabacc as seen in *Solo: A Star Wars Story*, *Galaxy's Edge*, *Galactic Starcruiser*, *Star Wars Outlaws*, and *Star Wars Rebels*.
 
+[![Tests](https://img.shields.io/github/actions/workflow/status/TheAbubakrAbu/Sabacc-Droid/deploy.yml?branch=main&label=tests&logo=githubactions&logoColor=white)](https://github.com/TheAbubakrAbu/Sabacc-Droid/actions/workflows/deploy.yml) [![Add to Discord](https://img.shields.io/badge/Add%20to%20Discord-5865F2?logo=discord&logoColor=white)](https://discord.ly/sabaac-droid) [![Latest release](https://img.shields.io/github/v/release/TheAbubakrAbu/Sabacc-Droid?color=0D96F6)](https://github.com/TheAbubakrAbu/Sabacc-Droid/releases/latest) ![Python 3.12 and discord.py](https://img.shields.io/badge/Python%203.12-discord.py-3776AB?logo=python&logoColor=white) [![License: MIT](https://img.shields.io/github/license/TheAbubakrAbu/Sabacc-Droid?color=97CA00)](LICENSE)
+
 Created by **Abubakr Elmallah** on **November 14, 2024**.
 
 [**Add Sabacc Droid to Your Discord Server**](https://discord.ly/sabaac-droid)
