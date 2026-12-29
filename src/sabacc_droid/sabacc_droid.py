@@ -53,6 +53,44 @@ def load_token() -> str | None:
     return None
 
 
+class ReconnectFilter(logging.Filter):
+    '''
+    Discord drops the connection now and then, and answers 503 while it moves
+    the bot to another server. discord.py retries until it is back, but logs
+    every try as an error with a traceback, which the server then reports to
+    the owner. Log those tries as one-line warnings instead, unless the bot
+    has been offline long enough to be a real outage.
+    '''
+
+    patience = 5 * 60
+    offline_since: float | None = None
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if not str(record.msg).startswith('Attempting a reconnect') or not record.exc_info:
+            return True
+        # If the first connection of all fails, discord.py crashes instead of
+        # retrying (it reads client.ws, which is still None). That is an error.
+        if client.ws is None:
+            return True
+        now = time.monotonic()
+        if self.offline_since is None:
+            self.offline_since = now
+        if now - self.offline_since < self.patience:
+            error = record.exc_info[1]
+            record.levelno, record.levelname = logging.WARNING, 'WARNING'
+            record.msg = f'{record.msg} (%s: %s)'
+            record.args = (*record.args, type(error).__name__, error)
+            record.exc_info = None
+        return True
+
+    def back_online(self) -> None:
+        self.offline_since = None
+
+
+reconnects = ReconnectFilter()
+logging.getLogger('discord.client').addFilter(reconnects)
+
+
 class SabaccDroid(discord.Client):
     farewell: asyncio.Task | None = None
     stopping: asyncio.Task | None = None
@@ -316,6 +354,17 @@ async def on_interaction(it: Interaction) -> None:
 @client.event
 async def on_ready() -> None:
     log.info('Sabacc Droid is online as %s', client.user)
+
+
+# After a drop, Discord either starts a new session or resumes the old one.
+@client.event
+async def on_connect() -> None:
+    reconnects.back_online()
+
+
+@client.event
+async def on_resumed() -> None:
+    reconnects.back_online()
 
 
 def main() -> None:

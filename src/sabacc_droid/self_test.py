@@ -4,10 +4,10 @@
 # without Discord: every reply fits Discord's limits and follows the reply
 # conventions in theme.py, every card image exists, every hand ranks the way
 # the rules say, lobbies only open where the bot can post, a click that waits
-# on a busy game is still answered, and hundreds of simulated games (with
-# double clicks, old buttons, the wrong player clicking, junks, and timeouts)
-# all finish and are forgotten. It prints one line per check and returns 0 if
-# they all pass.
+# on a busy game is still answered, a short drop in the connection isn't logged
+# as an error, and hundreds of simulated games (with double clicks, old
+# buttons, the wrong player clicking, junks, and timeouts) all finish and are
+# forgotten. It prints one line per check and returns 0 if they all pass.
 
 from __future__ import annotations
 
@@ -15,6 +15,7 @@ import asyncio
 import dataclasses
 import io
 import itertools
+import logging
 import random
 import re
 import time
@@ -1000,6 +1001,53 @@ async def check_busy_games() -> None:
     await expire(current)
 
 
+async def check_reconnects() -> None:
+    '''
+    A short drop is logged as a one-line warning, so the owner isn't messaged
+    about it. A long outage, a first connection that fails, and any other
+    error discord.py logs all stay errors.
+    '''
+
+    from sabacc_droid import client, on_connect, on_resumed, reconnects
+
+    logger = logging.getLogger('discord.client')
+    logged: list[logging.LogRecord] = []
+    handler = logging.Handler()
+    handler.emit = logged.append
+
+    def fail(message: str = 'Attempting a reconnect in %.2fs', *args) -> logging.LogRecord:
+        try:
+            raise OSError('503')
+        except OSError:
+            logger.exception(message, *(args or (1.5,)))
+        return logged[-1]
+
+    propagate, logger.propagate = logger.propagate, False
+    logger.addHandler(handler)
+    try:
+        check(fail().levelno == logging.ERROR, 'a first connection that fails crashes the bot, so it should stay an error')
+
+        client.ws = object()
+        short = fail()
+        check(short.levelno == logging.WARNING and short.levelname == 'WARNING', 'a short drop should be a warning')
+        check(logging.Formatter().format(short) == 'Attempting a reconnect in 1.50s (OSError: 503)',
+              f'a short drop is logged as {logging.Formatter().format(short)!r}')
+        check(fail('Ignoring exception in %s', 'on_ready').levelno == logging.ERROR, 'other errors should stay errors')
+
+        for back in (on_resumed, on_connect):
+            fail()
+            reconnects.offline_since -= reconnects.patience
+            outage = fail()
+            check(outage.levelno == logging.ERROR and outage.exc_info, 'a long outage should be an error, with its traceback')
+            await back()
+            check(fail().levelno == logging.WARNING, f'{back.__name__} should end the outage')
+    finally:
+        logger.removeHandler(handler)
+        logger.propagate = propagate
+        client.ws = None
+        reconnects.back_online()
+
+
 async def run_games() -> int:
     rng = random.Random(23)
     played = 0
@@ -1044,6 +1092,7 @@ async def self_test() -> int:
         ('Commands show up wherever the app is installed', check_command_installs),
         ('Lobbies open only where the bot can post the game', check_where_games_run),
         ('A click on a busy game is deferred, so its answer is never too late', check_busy_games),
+        ('A short drop in the connection is a warning, and an outage is an error', check_reconnects),
     ]
     for name, test in tests:
         before = len(failures)
