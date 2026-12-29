@@ -39,7 +39,7 @@ Nothing set: no redirects, and Public Client is off.
 
 ## Bot
 
-- **Icon:** the Sabacc Droid logo
+- **Icon:** [`logo.png`](../logo.png) (1024 x 1024): the back of a Sabacc card as a hologram over its projector.
 - **Banner:** [`banner.png`](../banner.png) (1360 x 480, Discord's 17:6 at twice the size): two fanned hands of the bot's own cards on top of each other, Corellian Spike behind and Kessel in front, beside the four variants. It replaces the Sabacc table scene, which is kept as [`src/sabacc_droid/images/banner-old.jpg`](../src/sabacc_droid/images/banner-old.jpg).
 - **Username:** Sabacc Droid
 - **Status:** "Playing 🃏 Sabacc", set in code in `sabacc_droid.py`
